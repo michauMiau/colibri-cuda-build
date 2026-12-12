@@ -149,7 +149,7 @@ jobs:
               # -o pipefail BEFORE the pipe: set after it, the flag never
               # applies to the pipeline and a failed `make` exits 0 via tee.
               set -o pipefail
-              CUDA=1 CUDA_ARCH=portable make -C c qwen38 2>&1 | tee /tmp/build.log
+              CUDA=1 CUDA_ARCH=portable ARCH=x86-64-v2 make -C c qwen38 2>&1 | tee /tmp/build.log
 
               #echo '=== Building with Ninja (parallel: all cores) ==='
               #make --build build --config Release -j\$(nproc)
