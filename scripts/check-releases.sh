@@ -3,7 +3,6 @@ set -euo pipefail
 
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
-RED='\033[0;31m'
 NC='\033[0m'
 
 echo -e "${GREEN}colibri-cuda-build release check${NC}"
@@ -16,7 +15,13 @@ UPSTREAM_DATE=$(printf '%s' "$UPSTREAM" | jq -r '.published_at')
 
 echo -e "Upstream (JustVugg/colibri): ${GREEN}${UPSTREAM_TAG}${NC}  (${UPSTREAM_DATE})"
 
-OUR_TAG=$(curl -fsSL https://api.github.com/repos/michauMiau/colibri-cuda-build/releases/latest | jq -r '.tag_name // "none"' 2>/dev/null || echo "none")
+OUR_TAG="none"
+if command -v gh >/dev/null 2>&1; then
+  OUR_TAG=$(gh release view -R michauMiau/colibri-cuda-build --json tagName --jq '.tagName' 2>/dev/null || echo "none")
+fi
+if [ "$OUR_TAG" = "none" ]; then
+  OUR_TAG=$(curl -fsSL https://api.github.com/repos/michauMiau/colibri-cuda-build/releases/latest 2>/dev/null | jq -r '.tag_name // "none"' || echo "none")
+fi
 echo -e "Built (michauMiau/colibri-cuda-build): ${GREEN}${OUR_TAG}${NC}"
 echo
 
