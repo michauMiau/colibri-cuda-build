@@ -1,93 +1,50 @@
-# Contributing to llama.cpp-cuda
+# Contributing
 
-Thank you for your interest in contributing to this project!
+## Reporting build problems
 
-## How to Contribute
+Open an issue with:
 
-### Reporting Issues
+- GPU model and compute capability (`nvidia-smi --query-gpu=name,compute_cap --format=csv`)
+- NVIDIA driver version
+- The release tag / tarball you downloaded
+- Full command and full error output
 
-If you encounter problems with the built binaries:
+For CUDA/driver compatibility, also check [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md) and [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
-1. Check the [Issues](../../issues) page to see if it's already reported
-2. If not, create a new issue with:
-   - Your GPU model and compute capability
-   - CUDA version you're using
-   - Driver version
-   - The exact error message or behavior
-   - Steps to reproduce
+## Local smoke build
 
-### Suggesting Improvements
-
-We welcome suggestions for:
-- Additional CUDA versions to support
-- Architecture optimizations
-- Build process improvements
-- Documentation enhancements
-
-## Development
-
-### Testing Builds Locally
-
-Use the provided test script to build locally:
+Requires Docker and an NVIDIA-capable host is not required for compilation (the build uses stubs).
 
 ```bash
-./scripts/test-build.sh 12.6.3
+./scripts/test-build.sh
+# or
+./scripts/test-build.sh 12.8.1-cudnn-devel-ubuntu22.04 v2.4.0
 ```
 
-### Modifying Build Configuration
+## Workflow changes
 
-The main build configuration is in `.github/workflows/build-cuda.yml`:
+Main build logic: `.github/workflows/build-cuda.yml`.
 
-**To add a new CUDA version:**
+Before changing CUDA arch flags, keep these invariants:
 
-1. Add it to the `matrix.cuda_version` array
-2. Add corresponding `cuda_tag` (Docker image tag)
-3. Add appropriate `architectures` list
+- build must pass `CUDA_ARCH=portable` (or an explicit multi-arch list)
+- resulting `backend_cuda.o` must contain real GPU arches, not only `sm_52`
+- `qwen38` RUNPATH must be `$ORIGIN/lib`
+- `lib/libcudart.so.12` must be bundled in the tarball
 
-**To change supported architectures:**
+## Release process
 
-Modify the `architectures` field in the matrix. Format: semicolon-separated list (e.g., `75;80;86`).
+Automated:
 
-### Architecture Guidelines
+1. Daily scheduled check for new `JustVugg/colibri` release.
+2. Build on native `ubuntu-latest` in `nvidia/cuda:12.8.1-cudnn-devel-ubuntu22.04`.
+3. Publish `colibri-<tag>-cuda-12.8-amd64.tar.gz` as a GitHub release.
 
-- **Always include** 7.5+ for wide compatibility
-- **Blackwell (10.0)** only for CUDA >= 12.8
-- Test on at least one GPU from each architecture if possible
+Manual:
 
-### Pull Request Process
+- Actions -> "Build Colibri with CUDA" -> Run workflow
+- set `force_build=true` to rebuild an existing tag
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/improvement`)
-3. Make your changes
-4. Test locally if possible
-5. Commit with clear messages
-6. Push to your fork
-7. Open a Pull Request with:
-   - Clear description of changes
-   - Reason for the change
-   - Any testing performed
+## Scope
 
-### Code Style
-
-- Use clear, descriptive variable names
-- Comment complex logic
-- Follow existing formatting patterns
-- Keep shell scripts POSIX-compatible where possible
-
-## Release Process
-
-Releases are automated:
-1. Workflow checks for new llama.cpp releases daily
-2. If found, builds for all CUDA versions
-3. Creates GitHub release with binaries
-4. Tags repository with llama.cpp version
-
-Manual releases can be triggered via GitHub Actions.
-
-## Questions?
-
-Feel free to open a discussion or issue if you have questions about contributing.
-
-## License
-
-By contributing, you agree that your contributions will be licensed under the MIT License.
+This repo builds and packages Colibri binaries. Bugs in Colibri itself belong upstream: https://github.com/JustVugg/colibri/issues

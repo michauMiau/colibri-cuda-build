@@ -101,10 +101,10 @@ there is no arm64 tarball to download.
 
 ## How the build runs
 
-Daily at 00:00 UTC, and on demand from the Actions tab. The workflow polls
-`JustVugg/colibri` for a new release tag, skips the build if that tag was
-already built, and otherwise builds it, uploads the tarball, and publishes a
-GitHub release under the upstream tag name.
+Daily at 06:17 UTC, and on demand from the Actions tab. The workflow polls
+`JustVugg/colibri` for the latest release tag, skips when that tag is already
+published here, and otherwise builds it, uploads the tarball, and publishes a
+GitHub release under the same upstream tag.
 
 Force a rebuild of an already-built tag with the `force_build` input.
 

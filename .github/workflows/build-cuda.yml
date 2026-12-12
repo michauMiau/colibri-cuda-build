@@ -2,8 +2,8 @@ name: Build Colibri with CUDA
 
 on:
   schedule:
-    # Run daily at 00:00 UTC
-    - cron: '0 0 * * *'
+    # Daily at 06:00 UTC (offset from the hour to avoid GitHub's peak load)
+    - cron: '17 6 * * *'
   workflow_dispatch:
     inputs:
       force_build:
@@ -11,6 +11,14 @@ on:
         required: false
         type: boolean
         default: false
+
+# One build at a time; a queued manual run waits instead of racing a schedule.
+concurrency:
+  group: colibri-cuda-build
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   check-release:
@@ -27,30 +35,61 @@ jobs:
 
       - name: Check for new Colibri release
         id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_BUILD: ${{ github.event.inputs.force_build }}
         run: |
-          # Get latest release from colibri
-          LATEST_RELEASE=$(curl -s https://api.github.com/repos/JustVugg/colibri/releases/latest | jq -r '.tag_name')
-          RELEASE_HASH=$(curl -s https://api.github.com/repos/JustVugg/colibri/releases/latest | jq -r '.target_commitish')
-          
+          set -euo pipefail
+
+          # Authenticated API call so we don't trip anonymous rate limits and get a null payload.
+          RELEASE_JSON=$(curl -fsSL \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/JustVugg/colibri/releases/latest)
+
+          LATEST_RELEASE=$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name // empty')
+          RELEASE_HASH=$(printf '%s' "$RELEASE_JSON" | jq -r '.target_commitish // empty')
+
+          if [ -z "$LATEST_RELEASE" ] || [ "$LATEST_RELEASE" = "null" ]; then
+            echo "Could not resolve the latest colibri release (got: ${LATEST_RELEASE:-<empty>})." >&2
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Resolve the actual commit SHA for the release tag (target_commitish is often just a branch name).
+          RESOLVED_HASH=$(git ls-remote https://github.com/JustVugg/colibri.git "refs/tags/${LATEST_RELEASE}^{}" "refs/tags/${LATEST_RELEASE}" 2>/dev/null | awk 'NR==1 {print $1}')
+          if [ -z "$RESOLVED_HASH" ]; then
+            RESOLVED_HASH="$RELEASE_HASH"
+          fi
+
           echo "Latest colibri release: $LATEST_RELEASE"
-          echo "Release hash: $RELEASE_HASH"
-          
-          # Check if we've already built this release
-          if git tag | grep -q "^${LATEST_RELEASE}$"; then
-            echo "Release $LATEST_RELEASE already built"
-            if [ "${{ github.event.inputs.force_build }}" = "true" ]; then
-              echo "Force build enabled, building anyway"
-              echo "should_build=true" >> $GITHUB_OUTPUT
+          echo "Release ref: ${RELEASE_HASH:-unknown}"
+          echo "Resolved commit: ${RESOLVED_HASH:-unknown}"
+
+          # Skip when we've already published this release/tag, unless forced.
+          already_built=false
+          if git tag --list "$LATEST_RELEASE" | grep -qx "$LATEST_RELEASE"; then
+            already_built=true
+          elif gh release view "$LATEST_RELEASE" >/dev/null 2>&1; then
+            already_built=true
+          fi
+
+          if [ "$already_built" = "true" ]; then
+            echo "Release $LATEST_RELEASE already built."
+            if [ "${FORCE_BUILD:-false}" = "true" ]; then
+              echo "Force build enabled, building anyway."
+              echo "should_build=true" >> "$GITHUB_OUTPUT"
             else
-              echo "should_build=false" >> $GITHUB_OUTPUT
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
             fi
           else
             echo "New release detected: $LATEST_RELEASE"
-            echo "should_build=true" >> $GITHUB_OUTPUT
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
           fi
-          
-          echo "release_tag=$LATEST_RELEASE" >> $GITHUB_OUTPUT
-          echo "release_hash=$RELEASE_HASH" >> $GITHUB_OUTPUT
+
+          echo "release_tag=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "release_hash=${RESOLVED_HASH:-$RELEASE_HASH}" >> "$GITHUB_OUTPUT" 
 
   build:
     needs: check-release
@@ -131,9 +170,20 @@ jobs:
               
               echo '=== Cloning Colibri ==='
               cd /workspace
-              git clone --depth 1 --branch ${{ needs.check-release.outputs.release_tag }} https://github.com/JustVugg/colibri.git || \
-                (git clone https://github.com/JustVugg/colibri.git && cd colibri && git checkout ${{ needs.check-release.outputs.release_hash }})
+              TAG='${{ needs.check-release.outputs.release_tag }}'
+              HASH='${{ needs.check-release.outputs.release_hash }}'
+              if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+                echo '!!! release_tag is empty/null; refusing to build a mystery ref' >&2
+                exit 1
+              fi
+              git clone --depth 1 --branch "$TAG" https://github.com/JustVugg/colibri.git colibri \
+                || git clone --depth 1 --branch main https://github.com/JustVugg/colibri.git colibri
               cd colibri
+              if [ -n "$HASH" ] && [ "$HASH" != "null" ]; then
+                git fetch --depth 1 origin "$HASH" 2>/dev/null || true
+                git checkout --detach "$HASH" 2>/dev/null || git checkout "$TAG" 2>/dev/null || true
+              fi
+              echo "Building colibri @ $(git rev-parse --short HEAD 2>/dev/null || echo unknown) (tag: $TAG)"
               
               echo '=== Configuring build with Ninja ==='
               export LIBRARY_PATH="/usr/local/cuda/lib64/stubs${LIBRARY_PATH:+:$LIBRARY_PATH}"
@@ -388,34 +438,30 @@ jobs:
           find artifacts -name "*.tar.gz" -exec cp {} release-assets/ \;
           ls -lh release-assets/
 
-      - name: Move the release tag forward
+      - name: Verify release tag input
         run: |
           set -euo pipefail
           TAG="${{ needs.check-release.outputs.release_tag }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit --allow-empty -m "Colibri ${TAG} CUDA build $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          # -f and --force are required, not optional. softprops/action-gh-release
-          # has already created this tag at the static main HEAD by the time we
-          # get here, so a plain `git tag` dies with "already exists". The tag
-          # is a build marker for this repo alone -- the real v1.12.1 lives in
-          # JustVugg/colibri -- so moving it forward is what makes the point.
-          git tag -f "${TAG}"
-          git push --force origin "refs/tags/${TAG}"
-          echo "tag ${TAG} now points at $(git rev-parse --short HEAD)"
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "release_tag is missing; refusing to publish." >&2
+            exit 1
+          fi
+          echo "Publishing release for ${TAG}" 
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.check-release.outputs.release_tag }}
           name: colibri ${{ needs.check-release.outputs.release_tag }} with CUDA
+          make_latest: true
+          fail_on_unmatched_files: true
           body: |
             colibri ${{ needs.check-release.outputs.release_tag }} with CUDA
 
             Prebuilt `qwen38` and `coli` from JustVugg/colibri, compiled for CUDA 12.8.
 
             **Source:** https://github.com/JustVugg/colibri/releases/tag/${{ needs.check-release.outputs.release_tag }}
-            **Build commit:** ${{ needs.check-release.outputs.release_hash }}
+            **Upstream commit/ref:** ${{ needs.check-release.outputs.release_hash }}
 
             ## GPU support
 
