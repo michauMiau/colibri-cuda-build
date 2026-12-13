@@ -152,121 +152,99 @@ jobs:
 
       - name: Build Colibri with CUDA
         run: |
-          # Pull Docker image
           docker pull nvidia/cuda:${{ matrix.cuda_tag }}
-          
-          # Run build in container
-          docker run --rm \
-            -v $PWD:/workspace \
-            nvidia/cuda:${{ matrix.cuda_tag }} \
-            bash -c "
-              set -e
-              
-              echo '=== Installing minimal dependencies ==='
-              apt-get update -qq
-              apt-get install -y --no-install-recommends git make build-essential libssl-dev ca-certificates
-              apt-get clean
-              rm -rf /var/lib/apt/lists/*
-              
-              echo '=== Cloning Colibri ==='
-              cd /workspace
-              TAG='${{ needs.check-release.outputs.release_tag }}'
-              HASH='${{ needs.check-release.outputs.release_hash }}'
-              if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
-                echo '!!! release_tag is empty/null; refusing to build a mystery ref' >&2
-                exit 1
+
+          docker run --rm -v "$PWD:/workspace" nvidia/cuda:${{ matrix.cuda_tag }} bash -se <<'BASH'
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+
+            echo '=== Installing minimal dependencies ==='
+            apt-get update -qq
+            apt-get install -y --no-install-recommends git make build-essential libssl-dev ca-certificates
+            rm -rf /var/lib/apt/lists/*
+
+            echo '=== Cloning Colibri ==='
+            cd /workspace
+            TAG='${{ needs.check-release.outputs.release_tag }}'
+            HASH='${{ needs.check-release.outputs.release_hash }}'
+            if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+              echo '!!! release_tag is empty/null; refusing to build a mystery ref' >&2
+              exit 1
+            fi
+            git clone --depth 1 --branch "$TAG" https://github.com/JustVugg/colibri.git colibri \
+              || git clone --depth 1 --branch main https://github.com/JustVugg/colibri.git colibri
+            cd colibri
+            if [ -n "$HASH" ] && [ "$HASH" != "null" ]; then
+              git fetch --depth 1 origin "$HASH" 2>/dev/null || true
+              git checkout --detach "$HASH" 2>/dev/null || git checkout "$TAG" 2>/dev/null || true
+            fi
+            echo "Building colibri @ $(git rev-parse --short HEAD 2>/dev/null || echo unknown) (tag: $TAG)"
+
+            echo '=== Configuring build ==='
+            export LIBRARY_PATH="/usr/local/cuda/lib64/stubs${LIBRARY_PATH:+:$LIBRARY_PATH}"
+            ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1
+            set -o pipefail
+
+            cd /workspace/colibri/c
+            NPROC=$(nproc)
+            echo "Building with ${NPROC} cores"
+
+            ENGINES="colibri olmoe qwen36 qwen38 qwenimage laya gliner_decide deepseek_v41 mimo inkling glm53 kimi_k3"
+            for eng in $ENGINES; do
+              echo "=== Building ${eng} ==="
+              CUDA=1 CUDA_ARCH=portable ARCH=x86-64-v2 make -j"${NPROC}" "$eng" 2>&1 | tee "/tmp/build-${eng}.log"
+            done
+
+            echo '=== Building deepseek-v4 ==='
+            CUDA=1 CUDA_ARCH=portable ARCH=x86-64-v2 make -j"${NPROC}" deepseek-v4 2>&1 | tee /tmp/build-deepseek-v4.log
+
+            echo '=== Built engines ==='
+            ls -lh colibri olmoe qwen36 qwen38 qwenimage laya gliner_decide deepseek_v41 mimo inkling glm53 kimi_k3 deepseek_v4
+
+            echo '=== Copying binaries ==='
+            cd /workspace
+            mkdir -p "binaries/cuda-${{ matrix.cuda_version_short }}"
+
+            rm -fr colibri/c/*.c colibri/c/*.h colibri/c/tests colibri/c/shaders
+            rm -fr colibri/c/*.cmd colibri/c/*.ps1 colibri/c/Makefile*
+            rm -fr colibri/c/*.cu colibri/c/*.mm colibri/c/.gitignore colibri/c/obj colibri/c/build
+
+            cp -r colibri/c/* "binaries/cuda-${{ matrix.cuda_version_short }}/"
+
+            MISSING=''
+            for eng in colibri olmoe qwen36 qwen38 qwenimage laya gliner_decide deepseek_v41 mimo inkling glm53 kimi_k3 deepseek_v4; do
+              if [ ! -f "binaries/cuda-${{ matrix.cuda_version_short }}/${eng}" ]; then
+                MISSING="${MISSING} ${eng}"
               fi
-              git clone --depth 1 --branch "$TAG" https://github.com/JustVugg/colibri.git colibri \
-                || git clone --depth 1 --branch main https://github.com/JustVugg/colibri.git colibri
-              cd colibri
-              if [ -n "$HASH" ] && [ "$HASH" != "null" ]; then
-                git fetch --depth 1 origin "$HASH" 2>/dev/null || true
-                git checkout --detach "$HASH" 2>/dev/null || git checkout "$TAG" 2>/dev/null || true
-              fi
-              echo "Building colibri @ $(git rev-parse --short HEAD 2>/dev/null || echo unknown) (tag: $TAG)"
-              
-              echo '=== Configuring build with Ninja ==='
-              export LIBRARY_PATH="/usr/local/cuda/lib64/stubs${LIBRARY_PATH:+:$LIBRARY_PATH}"
+            done
+            if [ -n "$MISSING" ]; then
+              echo "!!! missing built engines:${MISSING}" >&2
+              exit 1
+            fi
 
-              ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1
-              # CUDA_ARCH=portable is mandatory here, not an optimisation. The
-              # runner has no GPU, so nvcc cannot resolve -arch=native and
-              # silently falls back to a single default arch -- the shipped
-              # binary then dies at first kernel dispatch on any card that is
-              # not that default. 'portable' emits SASS for sm_80/86/89/90/120
-              # plus a compute_120 PTX fallback (sm_121 joins when nvcc >= 12.9).
-              # See the CUDA target selection block in c/Makefile.
-              # -o pipefail BEFORE the pipe: set after it, the flag never
-              # applies to the pipeline and a failed `make` exits 0 via tee.
-              set -o pipefail
-              CUDA=1 CUDA_ARCH=portable ARCH=x86-64-v2 make -C c qwen38 2>&1 | tee /tmp/build.log
+            echo '=== Staging the CUDA runtime for the bundling step ==='
+            mkdir -p /workspace/cuda-runtime
+            cp -L /usr/local/cuda/lib64/libcudart.so.12.* /workspace/cuda-runtime/libcudart.so.12
+            chmod 0755 /workspace/cuda-runtime/libcudart.so.12
+            ls -l /workspace/cuda-runtime/
 
-              #echo '=== Building with Ninja (parallel: all cores) ==='
-              #make --build build --config Release -j\$(nproc)
-              
-              echo '=== Copying binaries ==='
-              cd /workspace
-              mkdir -p binaries/cuda-${{ matrix.cuda_version_short }}
-              
-              # Remove everything except binaries
-              rm -fr colibri/c/*.c 
-              rm -fr colibri/c/*.h
-              rm -fr colibri/c/tests 
-              rm -fr colibri/c/shaders
-              rm -fr colibri/c/*.cmd
-              rm -fr colibri/c/*.ps1
-              rm -fr colibri/c/Makefile*
-              rm -fr colibri/c/*.cu
-              rm -fr colibri/c/*.mm
-              rm colibri/c/.gitignore
-              # Copy everything from build/bin
-              cp -r colibri/c/* binaries/cuda-${{ matrix.cuda_version_short }}
-              
+            echo '=== Creating version info ==='
+            {
+              echo "Colibri version: $TAG"
+              echo "CUDA version: ${{ matrix.cuda_version }}"
+              echo "Architectures: ${{ matrix.architectures }}"
+              echo "Build date: $(date -u +%Y-%m-%d)"
+              echo "Build hash: $HASH"
+              echo "Engines: colibri olmoe qwen36 qwen38 qwenimage laya gliner_decide deepseek_v41 mimo inkling glm53 kimi_k3 deepseek_v4"
+            } > "binaries/cuda-${{ matrix.cuda_version_short }}/VERSION.txt"
 
-              
-              # Strip binaries to reduce size (executables only, not .so files)
-              #find binaries/cuda-${{ matrix.cuda_version_short }}/ -type f -executable ! -name "*.so*" -exec strip {} \; 2>/dev/null || true
+            echo '=== Build complete ==='
+            ls -lh "binaries/cuda-${{ matrix.cuda_version_short }}/"
+            rm -rf /workspace/colibri
+          BASH
 
-              echo '=== Staging the CUDA runtime for the bundling step ==='
-              # qwen38 links libcudart.so.12 and ships with an absolute RUNPATH
-              # of /usr/local/cuda/lib64, so it dies on any host without the
-              # toolkit. Rewriting that RUNPATH happens in a later step, outside
-              # this quoted argument: a literal $ORIGIN written here would be
-              # eaten by the runner's shell, and escaping it turns $ORIGIN into
-              # the string "\$ORIGIN", which the loader does not understand.
-              #
-              # The toolkit only exists inside this container and is gone by
-              # the time a later step runs, so stage the runtime where the
-              # runner can reach it.
-              mkdir -p /workspace/cuda-runtime
-              cp -L /usr/local/cuda/lib64/libcudart.so.12.* \
-                    /workspace/cuda-runtime/libcudart.so.12
-              chmod 0755 /workspace/cuda-runtime/libcudart.so.12
-              # The versioned soname, not the libcudart.so.12 symlink: that
-              # symlink is a toolchain artifact and would dangle for anyone who
-              # extracts the tarball without the toolkit.
-              ls -l /workspace/cuda-runtime/
-
-              echo '=== Creating version info ==='
-              echo 'Colibri version: ${{ needs.check-release.outputs.release_tag }}' > binaries/cuda-${{ matrix.cuda_version_short }}/VERSION.txt
-              echo 'CUDA version: ${{ matrix.cuda_version }}' >> binaries/cuda-${{ matrix.cuda_version_short }}/VERSION.txt
-              echo 'Architectures: ${{ matrix.architectures }}' >> binaries/cuda-${{ matrix.cuda_version_short }}/VERSION.txt
-              echo 'Build date: '$(date -u +%Y-%m-%d) >> binaries/cuda-${{ matrix.cuda_version_short }}/VERSION.txt
-              echo 'Build hash: ${{ needs.check-release.outputs.release_hash }}' >> binaries/cuda-${{ matrix.cuda_version_short }}/VERSION.txt
-
-              echo '=== Build complete ==='
-              ls -lh binaries/cuda-${{ matrix.cuda_version_short }}/
-              
-              echo '=== Cleaning up build directory ==='
-              rm -rf colibri
-            "
-          
-          # Remove Docker image to free space
           docker rmi nvidia/cuda:${{ matrix.cuda_tag }} || true
-          
-          # Fix permissions for files created by root in container
-          sudo chown -R $(id -u):$(id -g) $PWD
-          
+          sudo chown -R "$(id -u):$(id -g)" "$PWD"
           echo "=== Final disk usage ==="
           df -h
 
@@ -313,60 +291,63 @@ jobs:
           # goes back to 127 when lib/libcudart.so.12 is renamed away. The
           # bundle is what makes it run, not the environment.
           #
-          # Only qwen38 is patched. coli is a Python launcher, not an ELF, and
-          # it detects CUDA with ldd on the engine it starts, so it picks up
+          # Patch every ELF engine binary. coli is a Python launcher, not an ELF,
+          # and it detects CUDA with ldd on the engine it starts, so it picks up
           # the patched binary on its own. Running patchelf on it would abort
           # the step with "not an ELF executable".
-          for tool in qwen38; do
+          ENGINES="colibri olmoe qwen36 qwen38 qwenimage laya gliner_decide deepseek_v41 mimo inkling glm53 kimi_k3 deepseek_v4"
+          for tool in $ENGINES; do
+            if [ ! -f "$OUT/$tool" ]; then
+              echo "!!! missing engine: $tool" >&2
+              exit 1
+            fi
             patchelf --set-rpath '$ORIGIN/lib' "$OUT/$tool"
           done
 
           # Verify rather than trust: $ORIGIN has to survive as a literal, and
           # the absolute path has to be gone, or the loader would keep
           # preferring it and never look in lib/.
-          if ! readelf -d "$OUT/qwen38" | grep -Fq '$ORIGIN/lib'; then
-            echo "!!! qwen38 RUNPATH was not rewritten" >&2
-            readelf -d "$OUT/qwen38" | grep -E 'RPATH|RUNPATH' >&2
-            exit 1
-          fi
-          if readelf -d "$OUT/qwen38" | grep -Fq '/usr/local/cuda'; then
-            echo "!!! qwen38 still carries the absolute CUDA path" >&2
-            exit 1
-          fi
-          echo 'RUNPATH is now $ORIGIN/lib on qwen38'
+          for tool in $ENGINES; do
+            if ! readelf -d "$OUT/$tool" | grep -Fq '$ORIGIN/lib'; then
+              echo "!!! $tool RUNPATH was not rewritten" >&2
+              readelf -d "$OUT/$tool" | grep -E 'RPATH|RUNPATH' >&2 || true
+              exit 1
+            fi
+            if readelf -d "$OUT/$tool" | grep -Fq '/usr/local/cuda'; then
+              echo "!!! $tool still carries the absolute CUDA path" >&2
+              exit 1
+            fi
+          done
+          echo "RUNPATH is now \$ORIGIN/lib on: $ENGINES" 
 
-          # The wrapper stays as a fallback for anyone who copies the binary
-          # out of the tarball layout, where $ORIGIN/lib no longer points at
-          # the bundle. It also sets CUDA_HOME, which is what colibri's own
-          # CUDA_HOME lookup reads.
-          sed 's/BINARY_NAME/qwen38/' scripts/run-with-bundled-cuda.sh > "$OUT/qwen38.run"
-          sed 's/BINARY_NAME/coli/'   scripts/run-with-bundled-cuda.sh > "$OUT/coli.run"
-          chmod 0755 "$OUT/qwen38.run" "$OUT/coli.run"
+          # Wrappers stay as a fallback for anyone who copies a binary out of
+          # the tarball layout, where $ORIGIN/lib no longer points at the bundle.
+          # They also set CUDA_HOME, which is what colibri's own lookup reads.
+          for tool in $ENGINES coli; do
+            sed "s/BINARY_NAME/${tool}/" scripts/run-with-bundled-cuda.sh > "$OUT/${tool}.run"
+            chmod 0755 "$OUT/${tool}.run"
+          done
 
-          # Prove both paths before shipping, with LD_LIBRARY_PATH cleared so
-          # nothing on the runner can stand in for the bundle.
-          #
-          # `&&/||` rather than `; rc=$?`: this step runs under `set -e`, so a
-          # bare ./qwen38 exiting non-zero kills the step before the code is
-          # ever recorded. Run 36795504752 failed exactly there.
+          # Prove the loader path before shipping, with LD_LIBRARY_PATH cleared
+          # so nothing on the runner can stand in for the bundle.
           #
           # Both 126 and 127 are fatal, and they are different bugs:
           #   127  the loader could not open libcudart -> the bundle is ignored
           #   126  the file is not executable -> the tarball ships a dead file
-          # Checking only for 127 would let a 126 pass as "it started".
           ( cd "$OUT"
             unset LD_LIBRARY_PATH
-            ./qwen38     --help >/dev/null 2>&1 && bare=0 || bare=$?
-            ./qwen38.run --help >/dev/null 2>&1 && wrapped=0 || wrapped=$?
-            ./coli.run   --help >/dev/null 2>&1 || true
-            echo "bare qwen38 exit:   $bare"
-            echo "wrapper exit:       $wrapped"
-            for code in "$bare" "$wrapped"; do
-              case "$code" in
-                126) echo "!!! a shipped file is not executable" >&2; exit 1 ;;
-                127) echo "!!! the loader could not open libcudart" >&2; exit 1 ;;
-              esac
-            done )
+            for tool in $ENGINES; do
+              "./$tool"     --help >/dev/null 2>&1 && bare=0 || bare=$?
+              "./$tool.run" --help >/dev/null 2>&1 && wrapped=0 || wrapped=$?
+              echo "$tool bare=$bare wrapped=$wrapped"
+              for code in "$bare" "$wrapped"; do
+                case "$code" in
+                  126) echo "!!! $tool is not executable" >&2; exit 1 ;;
+                  127) echo "!!! $tool could not load libcudart" >&2; exit 1 ;;
+                esac
+              done
+            done
+            ./coli.run --help >/dev/null 2>&1 || true )
           ls -lh "$OUT/" "$OUT/lib/"
 
       - name: Verify the CUDA artifact is not a single-arch stub
@@ -382,18 +363,22 @@ jobs:
         # then dies at first kernel dispatch on every real card.
         run: |
           set -euo pipefail
-          FAT="binaries/cuda-${{ matrix.cuda_version_short }}/backend_cuda.o"
-          if [ ! -f "$FAT" ]; then
-            echo "!!! $FAT missing -- nvcc never ran" >&2
-            exit 1
-          fi
-          SM_COUNT=$(strings "$FAT" | grep -oE 'sm_[0-9]{2}' | sort -u | tr '\n' ' ')
-          echo "archs in fatbin: ${SM_COUNT:-none-labelled}"
-          if printf '%s' "$SM_COUNT" | grep -qE 'sm_5[23]'; then
-            echo "!!! default/fallback arch (sm_5x) present -- CUDA_ARCH was not portable" >&2
-            exit 1
-          fi
-          ls -lh "$FAT" binaries/cuda-${{ matrix.cuda_version_short }}/
+          OUT="binaries/cuda-${{ matrix.cuda_version_short }}"
+          # Verify the main fatbin objects; different engine families may pull different ones.
+          for obj in backend_cuda.o backend_cuda_ink.o backend_cuda_dsv4.o; do
+            FAT="$OUT/$obj"
+            if [ ! -f "$FAT" ]; then
+              echo "!!! $FAT missing -- nvcc never ran for this object" >&2
+              exit 1
+            fi
+            SM_COUNT=$(strings "$FAT" | grep -oE 'sm_[0-9]{2}' | sort -u | tr '\n' ' ')
+            echo "archs in $obj: ${SM_COUNT:-none-labelled}"
+            if printf '%s' "$SM_COUNT" | grep -qE 'sm_5[23]'; then
+              echo "!!! default/fallback arch (sm_5x) present in $obj -- CUDA_ARCH was not portable" >&2
+              exit 1
+            fi
+          done
+          ls -lh "$OUT/"backend_cuda*.o
 
       - name: Clean up the staged runtime
         if: always()
@@ -404,6 +389,8 @@ jobs:
           cd binaries
           tar -czf colibri-${{ needs.check-release.outputs.release_tag }}-cuda-${{ matrix.cuda_version_short }}-${{ matrix.arch.suffix }}.tar.gz cuda-${{ matrix.cuda_version_short }}
           ls -lh *.tar.gz
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -411,7 +398,9 @@ jobs:
           # Arch suffix in the artifact name so the matrix jobs do not collide
           # in actions/download-artifact later.
           name: colibri-cuda-${{ matrix.cuda_version_short }}-${{ matrix.arch.suffix }}
-          path: binaries/*.tar.gz
+          path: |
+            binaries/*.tar.gz
+            binaries/SHA256SUMS.txt
           retention-days: 7
 
   release:
@@ -436,7 +425,12 @@ jobs:
         run: |
           mkdir -p release-assets
           find artifacts -name "*.tar.gz" -exec cp {} release-assets/ \;
+          find artifacts -name "SHA256SUMS.txt" -exec sh -c 'cat "$1" >> release-assets/SHA256SUMS.txt' _ {} \;
+          if [ -f release-assets/SHA256SUMS.txt ]; then
+            sort -u release-assets/SHA256SUMS.txt -o release-assets/SHA256SUMS.txt
+          fi
           ls -lh release-assets/
+          test -n "$(ls -A release-assets)"
 
       - name: Verify release tag input
         run: |
@@ -458,7 +452,9 @@ jobs:
           body: |
             colibri ${{ needs.check-release.outputs.release_tag }} with CUDA
 
-            Prebuilt `qwen38` and `coli` from JustVugg/colibri, compiled for CUDA 12.8.
+            Prebuilt Colibri CUDA engines from JustVugg/colibri, compiled for CUDA 12.8.
+
+            Engines included: `colibri`, `olmoe`, `qwen36`, `qwen38`, `qwenimage`, `laya`, `gliner_decide`, `deepseek_v41`, `mimo`, `inkling`, `glm53`, `kimi_k3`, `deepseek_v4`.
 
             **Source:** https://github.com/JustVugg/colibri/releases/tag/${{ needs.check-release.outputs.release_tag }}
             **Upstream commit/ref:** ${{ needs.check-release.outputs.release_hash }}
@@ -489,8 +485,11 @@ jobs:
             tar -xzf colibri-${{ needs.check-release.outputs.release_tag }}-cuda-12.8-amd64.tar.gz
             cd cuda-12.8
             ./qwen38 --help
+            ./glm53 --help
             ./coli info
             ```
+
+            All shipped engine binaries have RUNPATH set to `$ORIGIN/lib` and use the bundled `lib/libcudart.so.12`.
 
             ## Check what you downloaded
 

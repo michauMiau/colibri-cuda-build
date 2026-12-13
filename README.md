@@ -10,24 +10,25 @@ builds Colibri instead, and this file is the accurate one.
 
 ## What gets built
 
-The `qwen38` binary (Qwen3.8-Flash-Next) and the `coli` tool, from the
-upstream `c/` directory. Colibri links the CLI statically, but it still needs
-`libcudart.so.12` at load time, so that one shared library ships in the
-tarball. Nothing else is needed from CUDA.
+CUDA-enabled engine binaries from the upstream `c/` directory:
+
+`colibri`, `olmoe`, `qwen36`, `qwen38`, `qwenimage`, `laya`, `gliner_decide`,
+`deepseek_v41`, `mimo`, `inkling`, `glm53`, `kimi_k3`, `deepseek_v4`.
+
+The `coli` launcher is included too. The engines need `libcudart.so.12` at
+load time, so that shared library is bundled in the tarball.
 
 Tarball layout:
 
 ```
 cuda-12.8/
-  qwen38              # main CLI
-  qwen38.run          # wrapper, only needed outside this layout
-  coli                # helper tool, a Python launcher
-  coli.run
+  colibri qwen36 qwen38 glm53 ...   # engine binaries
+  *.run                              # wrappers, only needed outside this layout
+  coli                               # helper tool, a Python launcher
   lib/
-    libcudart.so.12   # CUDA 12.8 runtime, taken from the build container
-  backend_cuda.o      # CUDA kernels, relocatable object
-  family_registry.py  # model-family metadata
-  ...                 # the upstream Python control plane and tools
+    libcudart.so.12                  # CUDA 12.8 runtime, taken from the build container
+  backend_cuda*.o                    # CUDA fatbin objects
+  ...                                # upstream Python control plane and tools
 ```
 
 ## GPU support
@@ -66,23 +67,23 @@ compiled with 12.8.
 Grab the tarball from the releases page:
 
 ```bash
-tar -xzf colibri-v1.12.1-cuda-12.8-amd64.tar.gz
+tar -xzf colibri-v2.4.0-cuda-12.8-amd64.tar.gz
 cd cuda-12.8
 
 ./qwen38 --help
+./glm53 --help
 ./coli info
 ```
 
-That is the whole setup. `./qwen38` finds `lib/libcudart.so.12` on its own,
-because the build rewrites its RUNPATH to `$ORIGIN/lib`, and `$ORIGIN` is the
-directory holding the binary. No wrapper, no `LD_LIBRARY_PATH`, no `CUDA_HOME`,
-no flags.
+That is the whole setup. Each engine binary has RUNPATH rewritten to
+`$ORIGIN/lib`, so it finds the bundled `libcudart.so.12` on its own. No
+wrapper, no `LD_LIBRARY_PATH`, no `CUDA_HOME`.
 
 The `.run` files are only for the case where you move a binary out of this
-layout. `qwen38.run` sets `LD_LIBRARY_PATH` to the `lib/` next to it and also
-exports `CUDA_HOME`, which is what Colibri's own `CUDA_HOME` lookup reads. If you
-have CUDA installed system-wide and want that instead, `qwen38.run` respects an
-existing `LD_LIBRARY_PATH` and appends the bundle to it.
+layout. `qwen38.run` (and the other `*.run` wrappers) sets `LD_LIBRARY_PATH`
+to the `lib/` next to it and also exports `CUDA_HOME`. If you have CUDA
+installed system-wide and want that instead, a wrapper respects an existing
+`LD_LIBRARY_PATH` and appends the bundle to it.
 
 If you would rather use your own runtime, delete `lib/` and let the system one
 serve. If you get an error like
@@ -133,6 +134,7 @@ readelf -d qwen38 | grep RUNPATH
 
 # must not error
 ./qwen38 --help
+./glm53 --help
 
 # and it must stop working if you take the library away, otherwise the
 # binary was reading some other copy and the bundle is not what runs it
@@ -148,7 +150,7 @@ depend on.
 ```bash
 git clone https://github.com/JustVugg/colibri.git
 cd colibri/c
-CUDA=1 CUDA_ARCH=portable make qwen38
+CUDA=1 CUDA_ARCH=portable make colibri olmoe qwen36 qwen38 qwenimage laya gliner_decide deepseek_v41 mimo inkling glm53 kimi_k3 deepseek-v4
 ```
 
 ## License

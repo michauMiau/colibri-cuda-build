@@ -21,12 +21,14 @@ cd cuda-12.8
 
 ```bash
 ./qwen38 --help
+./glm53 --help
+./colibri --help
 ./coli info
 ```
 
-`qwen38` has its RUNPATH set to `$ORIGIN/lib`, so it finds the bundled CUDA runtime when run from the extracted directory.
+Each engine binary has RUNPATH set to `$ORIGIN/lib`, so it finds the bundled CUDA runtime when run from the extracted directory.
 
-If you move the binary out of that layout, use the wrapper:
+If you move a binary out of that layout, use its wrapper:
 
 ```bash
 ./qwen38.run --help

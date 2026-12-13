@@ -27,7 +27,7 @@ colibri-cuda-build/
 `build-cuda.yml`:
 
 1. `check-release` — fetches latest `JustVugg/colibri` release (authenticated GitHub API), resolves the tag to a commit, skips if the tag is already built (unless `force_build` is set).
-2. `build` — builds `qwen38` in `nvidia/cuda:12.8.1-cudnn-devel-ubuntu22.04` with `CUDA=1 CUDA_ARCH=portable ARCH=x86-64-v2`, stages `libcudart.so.12`, rewrites RUNPATH to `$ORIGIN/lib`, verifies the fatbin is not a single-arch stub, packages a tarball.
+2. `build` — builds all CUDA engine binaries in `nvidia/cuda:12.8.1-cudnn-devel-ubuntu22.04` with `CUDA=1 CUDA_ARCH=portable ARCH=x86-64-v2`, stages `libcudart.so.12`, rewrites RUNPATH to `$ORIGIN/lib` for every engine, verifies fatbins are not single-arch stubs, packages a tarball.
 3. `release` — publishes the tarball as a GitHub release named after the upstream tag.
 
 ## Maintenance notes

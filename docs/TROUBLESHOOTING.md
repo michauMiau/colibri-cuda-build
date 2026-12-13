@@ -1,9 +1,9 @@
 # Troubleshooting
 
-## `./qwen38: error while loading shared libraries: libcudart.so.12`
+## `error while loading shared libraries: libcudart.so.12`
 
-Run the binary from the extracted `cuda-12.8/` directory, or use `./qwen38.run`.
-The plain `qwen38` expects `lib/libcudart.so.12` next to it (`$ORIGIN/lib` RUNPATH).
+Run the binary from the extracted `cuda-12.8/` directory, or use its `.run` wrapper (for example `./qwen38.run`).
+The plain binaries expect `lib/libcudart.so.12` next to them (`$ORIGIN/lib` RUNPATH).
 
 Quick check:
 
@@ -36,6 +36,8 @@ strings backend_cuda.o | grep -oE 'sm_[0-9]{2}' | sort -u
 Expected: `sm_80 sm_86 sm_89 sm_90 sm_120` (plus `compute_120` PTX for newer cards).
 
 Not included: `sm_75` (Turing) and `sm_100` (B200 datacenter). Those need a custom build.
+
+If only `deepseek_v4` fails, also check `backend_cuda_dsv4.o` (it has a separate CUDA build path).
 
 ## Permission denied
 
